@@ -13,7 +13,11 @@ from cl.lib.models import AbstractDateTimeModel
 
 __all__ = ["TexasDocketEntry", "TexasDocument"]
 
-from cl.search.state.shared import AbstractStateDocument, ProcessingError
+from cl.search.state.shared import (
+    AbstractStateDocument,
+    ProcessingError,
+    state_pdf_path,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -136,3 +140,9 @@ class TexasDocument(AbstractDateTimeModel, AbstractStateDocument):
             models.Index(fields=["filepath_local"]),
         ]
         unique_together = [["docket_entry", "media_id"]]
+
+    def get_pdf_path(self, filename: str, thumbs: bool = False) -> str:
+        """Store TAMES documents under the shared state layout."""
+        return state_pdf_path(
+            "tx", self.docket_entry.docket.court_id, filename, thumbs
+        )
