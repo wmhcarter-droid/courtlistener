@@ -7,6 +7,7 @@ import shutil
 import threading
 from datetime import date
 from http import HTTPStatus
+from itertools import product
 from unittest import mock
 from unittest.mock import AsyncMock, MagicMock, PropertyMock
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -20,7 +21,8 @@ from django.core.management import call_command
 from django.core.paginator import Paginator
 from django.db import connection
 from django.http import HttpResponse
-from django.template import engines
+from django.template import TemplateDoesNotExist, engines
+from django.template.loader import get_template
 from django.test import (
     AsyncRequestFactory,
     RequestFactory,
@@ -48,6 +50,7 @@ from cl.lib.test_helpers import (
     SitemapTest,
 )
 from cl.opinion_page.docket_sources_utils import (
+    _SOURCES_BY_COURT_ID,
     RECAP_SOURCE,
     SCOTUS_SOURCE,
     build_scotus_metadata,
@@ -1506,6 +1509,28 @@ class DocketEntrySourceTest(TestCase):
         self.assertIn(entry, entries)
         documents = list(source.documents_for_entry(entry))
         self.assertIn(document, documents)
+
+
+class DocketSourceComponentTest(SimpleTestCase):
+    FOLDERS = (
+        "docket_source_button",
+        "docket_source_attribution",
+        "document_source_link",
+    )
+
+    def test_every_source_resolves_its_components(self) -> None:
+        sources = {RECAP_SOURCE, *_SOURCES_BY_COURT_ID.values()}
+        for source, folder in product(sources, self.FOLDERS):
+            path = f"cotton/{folder}/{source.component}.html"
+            with self.subTest(path=path):
+                try:
+                    get_template(path)
+                except TemplateDoesNotExist:
+                    self.fail(
+                        f"Source component {source.component!r} has no "
+                        f"{path}. A component needs a file in each of "
+                        f"{', '.join(self.FOLDERS)}."
+                    )
 
 
 @override_settings(WAFFLE_CACHE_PREFIX="test_scotus_docket_disabled_waffle")
@@ -3419,7 +3444,7 @@ class DocketPageV2TemplateTest(TestCase):
         self.assertIn("Contract", content)
 
     async def test_v2_docket_metadata_in_context(self) -> None:
-        """The view should pass metadata and tabs to the template."""
+        """The view should pass metadata sections and tabs to the template."""
         r = await self.async_client.get(
             reverse(
                 "view_docket",
@@ -3427,9 +3452,9 @@ class DocketPageV2TemplateTest(TestCase):
             )
         )
         self.assertTemplateUsed(r, "v2_docket.html")
-        self.assertIn("metadata", r.context)
+        self.assertIn("metadata_sections", r.context)
         self.assertIn("tabs", r.context)
-        self.assertTrue(len(r.context["metadata"]) > 0)
+        self.assertTrue(len(r.context["metadata_sections"]) > 0)
         self.assertTrue(len(r.context["tabs"]) > 0)
 
 
@@ -3625,6 +3650,7 @@ class DocketFilterDrawerAttrPropagationTest(TestCase):
         return template.render(
             {
                 "docket": self.docket,
+                "docket_source": RECAP_SOURCE,
                 "form": form,
                 "page_obj": self.empty_page,
                 "request": request,
