@@ -1,3 +1,5 @@
+from typing import TYPE_CHECKING
+
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.db import models
@@ -9,6 +11,9 @@ from cl.lib.model_helpers import (
 )
 from cl.lib.models import AbstractDateTimeModel
 from cl.lib.storage import S3PrivateLLMStorage
+
+if TYPE_CHECKING:
+    from django.db.models.fields.related_descriptors import RelatedManager
 
 
 class LLMProvider(models.IntegerChoices):
@@ -98,6 +103,9 @@ class LLMRequest(AbstractDateTimeModel):
     Tracks request status, API costs, and groups related tasks together.
     Can be used for batch processing (multiple tasks) or single requests.
     """
+
+    if TYPE_CHECKING:
+        tasks: RelatedManager[LLMTask]
 
     name = models.CharField(
         help_text="Human-readable request name. e.g., 'Batch run for Jan 20 scans'",
