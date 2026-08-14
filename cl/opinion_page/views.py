@@ -70,6 +70,7 @@ from cl.lib.thumbnails import make_png_thumbnail_for_instance
 from cl.lib.url_utils import get_redirect_or_abort
 from cl.lib.utils import human_sort
 from cl.opinion_page.decorators import handle_cluster_redirection
+from cl.opinion_page.docket_sources_utils import RECAP_SOURCE
 from cl.opinion_page.feeds import DocketFeed
 from cl.opinion_page.forms import (
     CitationRedirectorForm,
@@ -333,18 +334,16 @@ async def redirect_docket_recap(
 
 
 async def fetch_docket_entries(docket):
-    """Fetch docket entries asociated to docket
+    """Fetch docket entries associated with a docket.
+
+    Uses the source-appropriate model for the docket's court (see
+    cl.opinion_page.docket_sources_utils).
 
     param docket: docket.id to get related docket_entries.
     returns: DocketEntry Queryset.
     """
-    de_list = docket.docket_entries.all().prefetch_related(
-        Prefetch(
-            "recap_documents",
-            queryset=RECAPDocument.objects.defer("plain_text"),
-        )
-    )
-    return de_list
+    source = docket.get_entry_source()
+    return source.entries_queryset(docket)
 
 
 @track_view_counter(tracks="docket", label_format="d.%s:view")
@@ -355,6 +354,7 @@ async def view_docket(
     form = DocketEntryFilterForm(request.GET, request=request)
     docket, context = await core_docket_data(request, pk)
 
+    source = docket.get_entry_source()
     de_list = await fetch_docket_entries(docket)
 
     if await sync_to_async(form.is_valid)():
@@ -370,9 +370,14 @@ async def view_docket(
             de_list = de_list.filter(date_filed__lte=cd["filed_before"])
         if cd.get("order_by") == DocketEntryFilterForm.DESCENDING:
             sort_order_asc = False
-            de_list = de_list.order_by(
-                "-recap_sequence_number", "-entry_number"
-            )
+
+    # Always order explicitly from the source config rather than relying on
+    # each model's Meta.ordering fallback -- DocketEntry defaults ascending
+    # but SCOTUSDocketEntry defaults descending, so an implicit fallback
+    # would silently contradict the sort_order_asc flag used by the template.
+    de_list = de_list.order_by(
+        *(source.order_by_asc if sort_order_asc else source.order_by_desc)
+    )
 
     page = request.GET.get("page", "1")
 
@@ -382,27 +387,39 @@ async def view_docket(
 
     paginated_entries = await paginate_docket_entries(de_list, page)
 
-    # Extract recap documents from the current page.
-    recap_documents = [
-        rd
-        for entry in await sync_to_async(list)(paginated_entries)
-        async for rd in entry.recap_documents.all()
-    ]
-    # Get prayer counts in bulk.
-    prayer_counts = await get_prayer_counts_in_bulk(recap_documents)
-    existing_prayers = {}
+    @sync_to_async
+    def _attach_documents(entries: list) -> list:
+        # Attach each entry's documents via the source config,
+        # so de_list.html just loops over de.documents,
+        # regardless of source.
+        page_documents = []
+        for entry in entries:
+            entry.documents = list(source.documents_for_entry(entry))
+            page_documents.extend(entry.documents)
+        return page_documents
 
-    user = await request.auser()
-    if user.is_authenticated:
-        # Check prayer existence in bulk.
-        existing_prayers = await get_existing_prayers_in_bulk(
-            user, recap_documents
-        )
+    page_documents = await _attach_documents(
+        await sync_to_async(list)(paginated_entries)
+    )
 
-    # Merge counts and existing prayer status to RECAPDocuments.
-    for rd in recap_documents:
-        rd.prayer_count = prayer_counts.get(rd.id, 0)
-        rd.prayer_exists = existing_prayers.get(rd.id, False)
+    prayer_counts: dict[int, int] = {}
+    existing_prayers: dict[int, bool] = {}
+
+    if source.has_pay_and_pray:
+        # Get prayer counts in bulk.
+        prayer_counts = await get_prayer_counts_in_bulk(page_documents)
+
+        user = await request.auser()
+        if user.is_authenticated:
+            # Check prayer existence in bulk.
+            existing_prayers = await get_existing_prayers_in_bulk(
+                user, page_documents
+            )
+
+        # Merge counts and existing prayer status onto the documents.
+        for doc in page_documents:
+            doc.prayer_count = prayer_counts.get(doc.id, 0)
+            doc.prayer_exists = existing_prayers.get(doc.id, False)
 
     parties = await docket.parties.aexists()
     has_idb_data = bool(docket.idb_data_id)
@@ -615,7 +632,20 @@ def download_docket_entries_csv(
     filename = f"{case_name}.{court_id}.{docket_id}.{date_str}.csv"
 
     # TODO check if for large files we'll cache or send file by email
-    csv_content = generate_docket_entries_csv_data(de_list) if de_list else b""
+    try:
+        csv_content = (
+            generate_docket_entries_csv_data(de_list) if de_list else b""
+        )
+    except (NotImplementedError, AttributeError):
+        # Some docket sources (e.g. SCOTUS) don't support CSV export yet.
+        # Only return a handled 501 for those. A RECAP docket hitting
+        # this branch means a real bug in the CSV path, and that should
+        # still raise a error 500.
+        if docket.get_entry_source() is RECAP_SOURCE:
+            raise
+        # A handled 501 triggers the existing "There was a problem. Try
+        # again later." message in export-csv.js instead of crashing.
+        return HttpResponse(status=501)
     response: HttpResponse = HttpResponse(csv_content, content_type="text/csv")
     response["Content-Disposition"] = f'attachment; filename="{filename}"'
     return response

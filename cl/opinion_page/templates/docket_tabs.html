@@ -438,6 +438,24 @@
       </p>
     {% endif %}
     {% endwith %}{# No more og_info variable #}
+
+    {% if is_scotus and scotus_metadata %}
+      <hr class="top v-offset-above-3">
+      {% for item in scotus_metadata %}
+        <p class="bottom">
+          <span class="meta-data-header">{{ item.label }}:</span>
+          <span class="meta-data-value">
+            {% if item.url %}
+              <a href="{{ item.url }}"
+                 {% if item.is_external %}target="_blank" rel="nofollow noopener noreferrer"{% endif %}
+              >{{ item.value }}{% if item.is_external %} <i class="fa fa-external-link"></i>{% endif %}</a>
+            {% else %}
+              {{ item.value }}
+            {% endif %}
+          </span>
+        </p>
+      {% endfor %}
+    {% endif %}
   </div>
 
 
